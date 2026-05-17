@@ -1,46 +1,43 @@
-# Astro Starter Kit: Basics
+# Astro React Hydration Bug — Minimal Reproduction
 
-```sh
-pnpm create astro@latest -- --template basics
+Vite `optimizeDeps` race condition causes `createRoot` not found in dev mode.
+
+## Bug
+
+After `pnpm dev`, React island hydration fails:
+
+```
+[astro-island] Error hydrating /src/components/Counter.tsx
+SyntaxError: The requested module 'react-dom/client.js'
+does not provide an export named 'createRoot'
 ```
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
+`pnpm build` → `node dist/server/entry.mjs` is **NOT affected**.
 
-## 🚀 Project Structure
+## Reproduce
 
-Inside of your Astro project, you'll see the following folders and files:
-
-```text
-/
-├── public/
-│   └── favicon.svg
-├── src
-│   ├── assets
-│   │   └── astro.svg
-│   ├── components
-│   │   └── Welcome.astro
-│   ├── layouts
-│   │   └── Layout.astro
-│   └── pages
-│       └── index.astro
-└── package.json
+```bash
+git clean -fdx
+pnpm i
+pnpm dev
+# Open http://localhost:4321/ in browser
+# Console shows createRoot error
 ```
 
-To learn more about the folder structure of an Astro project, refer to [our guide on project structure](https://docs.astro.build/en/basics/project-structure/).
+## Root Cause
 
-## 🧞 Commands
+The built-in plugin `astro:integration-container` has a `buildStart` hook without `applyToEnvironment` filter, causing it to run in the client environment. The SSR-only `route.js` (from Actions `onRequest`) gets registered in the client `depsOptimizer` before React's `optimizeDeps.include` is processed. Vite's initial optimization produces only 1 entry (`route.js`), skipping `react-dom/client`. The browser receives the raw CJS file and cannot resolve the named export.
 
-All commands are run from the root of the project, from a terminal:
+See [GitHub #16387](https://github.com/withastro/astro/issues/16387) for details.
 
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `pnpm install`             | Installs dependencies                            |
-| `pnpm dev`             | Starts local dev server at `localhost:4321`      |
-| `pnpm build`           | Build your production site to `./dist/`          |
-| `pnpm preview`         | Preview your build locally, before deploying     |
-| `pnpm astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `pnpm astro -- --help` | Get help using the Astro CLI                     |
+## Why paraglide + tailwindcss?
 
-## 👀 Want to learn more?
+Four conditions are required: adapter + React + Actions + React island. But these four alone don't trigger the bug — Vite starts fast enough that `optimizeDeps.include` is processed before `buildStart`.
 
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+`@inlang/paraglide-js` (compiles inlang project at startup) and `@tailwindcss/vite` (Vite plugin pipeline) combined add enough startup overhead to shift the timing, causing `buildStart` to execute before `optimizeDeps.include`. Neither alone is sufficient.
+
+## Environment
+
+- Astro 6.3.3 / @astrojs/react 5.0.5 / Vite 7.3.3
+- @inlang/paraglide-js 2.18.0 / @tailwindcss/vite 4.3.0
+- React 19.2.6 / Node 24
